@@ -1,0 +1,230 @@
+---
+title: "BMI 714 Final Project - Part 1: Research question, variables, EDA & QC"
+author: "Jieyu Zhu and Monica Qu"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+## 0. Packages and data
+
+```{r}
+library(dplyr)     # data wrangling
+library(ggplot2)   # plots
+library(corrplot)  # correlation plot
+library(car)       # vif()
+
+# NHANES 2021-2023 curated data (keep the csv in data/, it is in .gitignore)
+nhanes <- read.csv("data/BMI714_NHANES2023_Data.csv")
+dim(nhanes)
+```
+
+## 1. Research question and variables
+
+**Question:** Among U.S. adults not taking BP medication, is a higher dietary
+sodium-to-potassium (Na:K) ratio associated with higher systolic BP?
+
+- Outcome (1): systolic BP
+- Predictors (~8): Na:K ratio (exposure), age, sex, race/ethnicity, income-to-poverty
+  ratio, BMI, alcohol, smoking, sedentary time
+- Goal: assess the association between Na:K ratio and SBP (descriptive model)
+
+```{r}
+# Select the columns we need and give them short names
+df <- nhanes %>%
+  select(SEQN,
+         age    = DEMO_L_RIDAGEYR,
+         sex    = DEMO_L_RIAGENDR,
+         race   = DEMO_L_RIDRETH3,
+         exam   = DEMO_L_RIDSTATR,
+         preg   = DEMO_L_RIDEXPRG,
+         pir    = DEMO_L_INDFMPIR,
+         bmi    = BMX_L_BMXBMI,
+         waist  = BMX_L_BMXWAIST,
+         sbp1   = BPXO_L_BPXOSY1,
+         sbp2   = BPXO_L_BPXOSY2,
+         sbp3   = BPXO_L_BPXOSY3,
+         bpmed  = BPQ_L_BPQ150,
+         d1stat = DR1TOT_L_DR1DRSTZ,
+         d2stat = DR2TOT_L_DR2DRSTZ,
+         na1 = DR1TOT_L_DR1TSODI, k1 = DR1TOT_L_DR1TPOTA, alc1 = DR1TOT_L_DR1TALCO,
+         na2 = DR2TOT_L_DR2TSODI, k2 = DR2TOT_L_DR2TPOTA, alc2 = DR2TOT_L_DR2TALCO,
+         sed_min = PAQ_L_PAD680,
+         smq020  = SMQ_L_SMQ020,
+         smq040  = SMQ_L_SMQ040)
+```
+
+## 2. Inclusion / exclusion
+
+```{r}
+nrow(df)                                        # everyone
+df <- df %>% filter(age >= 20)                  # adults
+nrow(df)
+df <- df %>% filter(exam == 2)                  # had the physical exam
+nrow(df)
+df <- df %>% filter(is.na(preg) | preg != 1)    # not pregnant
+nrow(df)
+df <- df %>% filter(is.na(bpmed) | bpmed != 1)  # not on BP medication
+nrow(df)
+df <- df %>% filter(d1stat == 1)                # reliable day-1 diet recall
+nrow(df)
+```
+
+## 3. Create / recode variables
+
+```{r}
+df <- df %>%
+  mutate(
+    # Outcome: average of the SBP readings
+    sbp = rowMeans(cbind(sbp1, sbp2, sbp3), na.rm = TRUE),
+
+    # Exposure: Na:K ratio, average of day 1 and day 2 if day 2 is reliable
+    na_mg = ifelse(!is.na(d2stat) & d2stat == 1, (na1 + na2) / 2, na1),
+    k_mg  = ifelse(!is.na(d2stat) & d2stat == 1, (k1 + k2) / 2, k1),
+    nak   = na_mg / k_mg,
+
+    # Alcohol (g/day), then 3 categories (2 drinks ~ 28 g)
+    alc_g = ifelse(!is.na(d2stat) & d2stat == 1, (alc1 + alc2) / 2, alc1),
+    alcohol = case_when(alc_g == 0  ~ "None",
+                        alc_g <= 28 ~ "Moderate",
+                        alc_g > 28  ~ "Heavy"),
+
+    # Sedentary time: 7777 / 9999 = refused / don't know -> NA, convert to hours
+    sed = ifelse(sed_min %in% c(7777, 9999), NA, sed_min / 60),
+
+    # Smoking: never / former / current
+    smoke = case_when(smq020 == 2 ~ "Never",
+                      smq020 == 1 & smq040 %in% c(1, 2) ~ "Current",
+                      smq020 == 1 & smq040 == 3 ~ "Former"),
+
+    # Race: combine Mexican American (1) and Other Hispanic (2)
+    race = case_when(race %in% c(1, 2) ~ "Hispanic",
+                     race == 3 ~ "NH White",
+                     race == 4 ~ "NH Black",
+                     race == 6 ~ "NH Asian",
+                     race == 7 ~ "Other")
+  )
+
+# rowMeans gives NaN when all 3 readings are missing -> set to NA
+df$sbp[is.nan(df$sbp)] <- NA
+```
+
+## 4. Code categorical variables as factors
+
+```{r}
+# The first level is the reference group
+df$sex     <- factor(df$sex, levels = c(1, 2), labels = c("Male", "Female"))
+df$race    <- factor(df$race, levels = c("NH White", "Hispanic", "NH Black", "NH Asian", "Other"))
+df$alcohol <- factor(df$alcohol, levels = c("None", "Moderate", "Heavy"))
+df$smoke   <- factor(df$smoke, levels = c("Never", "Former", "Current"))
+
+table(df$sex)
+table(df$race)
+table(df$alcohol)
+table(df$smoke)
+```
+
+## 5. Missing values
+
+```{r}
+vars <- c("sbp", "nak", "age", "sex", "race", "pir", "bmi", "waist", "alcohol", "smoke", "sed")
+
+# Number of missing values per variable
+colSums(is.na(df[, vars]))
+
+# Keep complete cases only
+dat <- df[complete.cases(df[, vars]), vars]
+nrow(dat)
+```
+
+```{r}
+# Do the removed people look different? Compare means.
+df$complete <- complete.cases(df[, vars])
+df %>% group_by(complete) %>%
+  summarise(n = n(),
+            mean_sbp = mean(sbp, na.rm = TRUE),
+            mean_age = mean(age),
+            mean_nak = mean(nak, na.rm = TRUE))
+```
+
+## 6. Distributions (check skew / outliers; is a transform needed?)
+
+```{r}
+summary(dat)
+
+par(mfrow = c(2, 3))
+hist(dat$sbp, main = "SBP", xlab = "mmHg")
+hist(dat$nak, main = "Na:K ratio", xlab = "ratio")
+hist(dat$age, main = "Age", xlab = "years")
+hist(dat$bmi, main = "BMI", xlab = "kg/m2")
+hist(dat$pir, main = "Income:poverty ratio", xlab = "ratio")
+hist(dat$sed, main = "Sedentary time", xlab = "hours/day")
+par(mfrow = c(1, 1))
+```
+
+## 7. Plots of the relationship between variables of interest
+
+```{r}
+# Main relationship: Na:K ratio vs SBP
+ggplot(dat, aes(x = nak, y = sbp)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "lm") +
+  labs(x = "Na:K ratio", y = "Systolic BP (mmHg)", title = "SBP vs Na:K ratio")
+
+# Age vs SBP, by sex
+ggplot(dat, aes(x = age, y = sbp, color = sex)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "lm") +
+  labs(x = "Age (years)", y = "Systolic BP (mmHg)", title = "SBP vs age by sex")
+
+# SBP by categorical variables
+boxplot(sbp ~ alcohol, data = dat, main = "SBP by alcohol", ylab = "SBP (mmHg)")
+boxplot(sbp ~ smoke,   data = dat, main = "SBP by smoking", ylab = "SBP (mmHg)")
+```
+
+```{r}
+# Correlation test between Na:K and SBP (unadjusted)
+cor.test(dat$nak, dat$sbp)
+```
+
+## 8. Correlations / collinearity between predictors
+
+```{r}
+# Correlation matrix of the continuous predictors
+cont <- dat[, c("nak", "age", "pir", "bmi", "waist", "sed")]
+cor_mat <- cor(cont)
+round(cor_mat, 2)
+corrplot(cor_mat, method = "number")
+```
+
+```{r}
+# VIF with all predictors
+fit_vif <- lm(sbp ~ nak + age + sex + race + pir + bmi + waist + alcohol + smoke + sed, data = dat)
+vif(fit_vif)
+
+# BMI and waist are highly correlated -> drop waist and check again
+fit_vif2 <- lm(sbp ~ nak + age + sex + race + pir + bmi + alcohol + smoke + sed, data = dat)
+vif(fit_vif2)
+```
+
+## 9. Scale continuous predictors
+
+```{r}
+# z-score: (x - mean) / sd, so each beta = change in SBP per 1 SD
+dat$nak_z <- scale(dat$nak)[, 1]
+dat$age_z <- scale(dat$age)[, 1]
+dat$pir_z <- scale(dat$pir)[, 1]
+dat$bmi_z <- scale(dat$bmi)[, 1]
+dat$sed_z <- scale(dat$sed)[, 1]
+
+# Check: mean ~ 0 and sd = 1
+round(colMeans(dat[, c("nak_z", "age_z", "pir_z", "bmi_z", "sed_z")]), 3)
+apply(dat[, c("nak_z", "age_z", "pir_z", "bmi_z", "sed_z")], 2, sd)
+```
+
+```{r}
+# Check how lm() will code the categorical variables (k - 1 indicator columns)
+head(model.matrix(~ sex + race + alcohol + smoke, data = dat))
+```
