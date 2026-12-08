@@ -129,7 +129,9 @@ table(df$smoke)
 ## 5. Missing values
 
 ```{r}
-vars <- c("sbp", "nak", "age", "sex", "race", "pir", "bmi", "waist", "alcohol", "smoke", "sed")
+# Variables in the final model (waist is not included: it is dropped in section 8
+# because it is highly collinear with BMI)
+vars <- c("sbp", "nak", "age", "sex", "race", "pir", "bmi", "alcohol", "smoke", "sed")
 
 # Number of missing values per variable
 colSums(is.na(df[, vars]))
@@ -192,20 +194,25 @@ cor.test(dat$nak, dat$sbp)
 ## 8. Correlations / collinearity between predictors
 
 ```{r}
+# This check includes waist (which is not in the final model), so use
+# everyone with complete data on the model variables + waist
+dat_w <- df[complete.cases(df[, c(vars, "waist")]), c(vars, "waist")]
+nrow(dat_w)
+
 # Correlation matrix of the continuous predictors
-cont <- dat[, c("nak", "age", "pir", "bmi", "waist", "sed")]
+cont <- dat_w[, c("nak", "age", "pir", "bmi", "waist", "sed")]
 cor_mat <- cor(cont)
 round(cor_mat, 2)
 corrplot(cor_mat, method = "number")
 ```
 
 ```{r}
-# VIF with all predictors
+# VIF with all predictors, including waist
 # VIF a multicollinearity check. VIF (variance inflation factor) measures how much a predictor's coefficient variance is inflated because it overlaps with the other predictors.
-fit_vif <- lm(sbp ~ nak + age + sex + race + pir + bmi + waist + alcohol + smoke + sed, data = dat)
+fit_vif <- lm(sbp ~ nak + age + sex + race + pir + bmi + waist + alcohol + smoke + sed, data = dat_w)
 vif(fit_vif)
 
-# BMI and waist are highly correlated -> drop waist and check again
+# BMI and waist are highly correlated -> drop waist and check again (final sample)
 fit_vif2 <- lm(sbp ~ nak + age + sex + race + pir + bmi + alcohol + smoke + sed, data = dat)
 vif(fit_vif2)
 ```

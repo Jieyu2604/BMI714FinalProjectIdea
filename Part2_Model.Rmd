@@ -1,0 +1,277 @@
+---
+title: "BMI 714 Final Project - Part 2: Model, evaluation, comparison, follow-up & bootstrap"
+author: "Jieyu Zhu and Monica Qu"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+## 0. Packages and data (same data preparation as Part 1)
+
+```{r}
+library(dplyr)     # data wrangling
+library(ggplot2)   # plots
+library(car)       # vif(), ncvTest(), crPlots(), hccm()
+
+# NHANES 2021-2023 curated data
+nhanes <- read.csv("../BMI714_NHANES2023_Data.csv")
+
+# Select the columns we need and give them short names
+df <- nhanes %>%
+  select(SEQN,
+         age = DEMO_L_RIDAGEYR,
+         sex = DEMO_L_RIAGENDR,
+         race = DEMO_L_RIDRETH3,
+         exam = DEMO_L_RIDSTATR,
+         preg = DEMO_L_RIDEXPRG,
+         pir = DEMO_L_INDFMPIR,
+         bmi = BMX_L_BMXBMI,
+         sbp1 = BPXO_L_BPXOSY1,
+         sbp2 = BPXO_L_BPXOSY2,
+         sbp3 = BPXO_L_BPXOSY3,
+         bpmed = BPQ_L_BPQ150,
+         d1stat = DR1TOT_L_DR1DRSTZ,
+         d2stat = DR2TOT_L_DR2DRSTZ,
+         na1 = DR1TOT_L_DR1TSODI, k1 = DR1TOT_L_DR1TPOTA, alc1 = DR1TOT_L_DR1TALCO,
+         na2 = DR2TOT_L_DR2TSODI, k2 = DR2TOT_L_DR2TPOTA, alc2 = DR2TOT_L_DR2TALCO,
+         sed_min = PAQ_L_PAD680,
+         smq020 = SMQ_L_SMQ020,
+         smq040 = SMQ_L_SMQ040)
+
+# Inclusion / exclusion: adults, had exam, not pregnant, not on BP medication,
+# reliable day-1 diet recall
+df <- df %>% filter(age >= 20)
+df <- df %>% filter(exam == 2)
+df <- df %>% filter(is.na(preg) | preg != 1)
+df <- df %>% filter(is.na(bpmed) | bpmed != 1)
+df <- df %>% filter(d1stat == 1)
+nrow(df)
+
+# Create / recode variables
+df <- df %>%
+  mutate(
+    # Outcome: average of the SBP readings
+    sbp = rowMeans(cbind(sbp1, sbp2, sbp3), na.rm = TRUE),
+    # Exposure: Na:K ratio, average of day 1 and day 2 if day 2 is reliable
+    na_mg = ifelse(!is.na(d2stat) & d2stat == 1, (na1 + na2) / 2, na1),
+    k_mg = ifelse(!is.na(d2stat) & d2stat == 1, (k1 + k2) / 2, k1),
+    nak = na_mg / k_mg,
+    # Alcohol (g/day), then 3 categories (2 drinks ~ 28 g)
+    alc_g = ifelse(!is.na(d2stat) & d2stat == 1, (alc1 + alc2) / 2, alc1),
+    alcohol = case_when(alc_g == 0 ~ "None",
+                        alc_g <= 28 ~ "Moderate",
+                        alc_g > 28 ~ "Heavy"),
+    # Sedentary time: 7777 / 9999 = refused / don't know -> NA, convert to hours
+    sed = ifelse(sed_min %in% c(7777, 9999), NA, sed_min / 60),
+    # Smoking: never / former / current
+    smoke = case_when(smq020 == 2 ~ "Never",
+                      smq020 == 1 & smq040 %in% c(1, 2) ~ "Current",
+                      smq020 == 1 & smq040 == 3 ~ "Former"),
+    # Race: combine Mexican American (1) and Other Hispanic (2)
+    race = case_when(race %in% c(1, 2) ~ "Hispanic",
+                     race == 3 ~ "NH White",
+                     race == 4 ~ "NH Black",
+                     race == 6 ~ "NH Asian",
+                     race == 7 ~ "Other")
+  )
+df$sbp[is.nan(df$sbp)] <- NA
+
+# Factors (the first level is the reference group)
+df$sex <- factor(df$sex, levels = c(1, 2), labels = c("Male", "Female"))
+df$race <- factor(df$race, levels = c("NH White", "Hispanic", "NH Black", "NH Asian", "Other"))
+df$alcohol <- factor(df$alcohol, levels = c("None", "Moderate", "Heavy"))
+df$smoke <- factor(df$smoke, levels = c("Never", "Former", "Current"))
+
+# Complete cases only (same variable list as Part 1; waist is not included)
+vars <- c("sbp", "nak", "age", "sex", "race", "pir", "bmi", "alcohol", "smoke", "sed")
+dat <- df[complete.cases(df[, vars]), vars]
+nrow(dat)
+
+# z-score the continuous predictors: each beta = change in SBP per 1 SD
+dat$nak_z <- scale(dat$nak)[, 1]
+dat$age_z <- scale(dat$age)[, 1]
+dat$pir_z <- scale(dat$pir)[, 1]
+dat$bmi_z <- scale(dat$bmi)[, 1]
+dat$sed_z <- scale(dat$sed)[, 1]
+```
+
+## 1. Choose the model: multiple linear regression (OLS)
+
+```{r}
+# Goal: association between Na:K and SBP, adjusted for the other predictors.
+# SBP is continuous, so we use linear regression. Waist is left out (collinear with BMI, see Part 1).
+# Covariates are chosen from the literature (not data-driven), so no stepwise / LASSO.
+fit_main <- lm(sbp ~ nak_z + age_z + sex + race + pir_z + bmi_z + alcohol + smoke + sed_z,
+               data = dat)
+summary(fit_main)
+```
+
+### 1a. Check the assumptions
+
+```{r}
+# Residuals vs fitted (linearity, equal variance), Q-Q plot (normality),
+# scale-location, residuals vs leverage (influential points)
+par(mfrow = c(2, 2))
+plot(fit_main)
+par(mfrow = c(1, 1))
+```
+
+```{r}
+# Linearity of the continuous predictors (component + residual plots)
+crPlots(fit_main, terms = ~ nak_z + age_z + bmi_z)
+```
+
+```{r}
+# Equal variance: Breusch-Pagan type test (H0: constant variance)
+ncvTest(fit_main)
+
+# Influential points: Cook's distance > 4/n
+cooks <- cooks.distance(fit_main)
+sum(cooks > 4 / nrow(dat))
+max(cooks)
+
+# Does the Na:K estimate change if we drop the influential points?
+fit_noinf <- lm(formula(fit_main), data = dat[cooks <= 4 / nrow(dat), ])
+cbind(all_data = coef(fit_main)["nak_z"], no_influential = coef(fit_noinf)["nak_z"])
+```
+
+```{r}
+# If the variance is not constant, use heteroscedasticity-robust (HC3) standard errors
+vc_hc3 <- hccm(fit_main, type = "hc3")
+robust_se <- sqrt(diag(vc_hc3))
+robust_t <- coef(fit_main) / robust_se
+robust_p <- 2 * pt(-abs(robust_t), df = fit_main$df.residual)
+round(cbind(Estimate = coef(fit_main),
+            SE = summary(fit_main)$coefficients[, "Std. Error"],
+            Robust_SE = robust_se,
+            Robust_t = robust_t,
+            Robust_p = robust_p), 4)
+```
+
+## 2. Run the model: key statistics
+
+```{r}
+# Na:K effect per 1 SD, with 95% CI
+ci_main <- confint(fit_main)
+round(cbind(Estimate = coef(fit_main), ci_main), 3)
+
+# Convert to "per 1 unit of Na:K ratio" (easier to interpret)
+nak_sd <- sd(dat$nak)
+nak_sd
+coef(fit_main)["nak_z"] / nak_sd
+ci_main["nak_z", ] / nak_sd
+```
+
+## 3. Evaluate model fit
+
+```{r}
+# Metrics: R-squared, adjusted R-squared, RMSE (residual SE), and the partial
+# R-squared of Na:K (extra variance in SBP explained by Na:K after the covariates)
+rss <- function(m) sum(residuals(m)^2)
+
+fit_nonak <- update(fit_main, . ~ . - nak_z)
+partial_r2_nak <- (rss(fit_nonak) - rss(fit_main)) / rss(fit_nonak)
+
+fit_metrics <- data.frame(
+  r2 = summary(fit_main)$r.squared,
+  adj_r2 = summary(fit_main)$adj.r.squared,
+  rmse = sqrt(mean(residuals(fit_main)^2)),
+  sigma = summary(fit_main)$sigma,
+  partial_r2_nak = partial_r2_nak)
+round(fit_metrics, 4)
+
+# SD of SBP, to compare with the RMSE
+sd(dat$sbp)
+```
+
+```{r}
+# Observed vs fitted SBP
+ggplot(data.frame(fitted = fitted(fit_main), observed = dat$sbp),
+       aes(x = fitted, y = observed)) +
+  geom_point(alpha = 0.3) +
+  geom_abline(intercept = 0, slope = 1, color = "red") +
+  labs(x = "Fitted SBP (mmHg)", y = "Observed SBP (mmHg)",
+       title = "Observed vs fitted SBP")
+```
+
+## 4. Compare with models with different variables
+
+```{r}
+# Model A (crude): Na:K only
+# Model B (demographic): Na:K + age, sex, race, income
+# Model C (full, main model): B + BMI, alcohol, smoking, sedentary time
+fit_crude <- lm(sbp ~ nak_z, data = dat)
+fit_demo <- lm(sbp ~ nak_z + age_z + sex + race + pir_z, data = dat)
+fit_full <- fit_main
+
+models <- list(Crude = fit_crude, Demographic = fit_demo, Full = fit_full)
+
+# All models use the same people, so AIC / BIC can be compared
+comp <- data.frame(
+  model = names(models),
+  n_coef = sapply(models, function(m) length(coef(m))),
+  adj_r2 = sapply(models, function(m) summary(m)$adj.r.squared),
+  AIC = sapply(models, AIC),
+  BIC = sapply(models, BIC),
+  nak_beta = sapply(models, function(m) coef(m)["nak_z"]),
+  nak_se = sapply(models, function(m) summary(m)$coefficients["nak_z", "Std. Error"]),
+  row.names = NULL)
+round(comp[, -1], 3) %>% mutate(model = comp$model, .before = 1)
+```
+
+```{r}
+# Nested F-tests: does adding the extra variables improve the fit?
+anova(fit_crude, fit_demo)
+anova(fit_demo, fit_full)
+```
+
+## 5. Follow-up analysis: hypothesis test for the Na:K coefficient
+
+```{r}
+# H0: beta_NaK = 0 (no association between Na:K and SBP, adjusting for covariates)
+# H1: beta_NaK != 0
+# Test statistic: t = beta_hat / SE(beta_hat), df = n - p
+coef(summary(fit_main))["nak_z", ]
+
+# Same test with robust (HC3) standard errors
+c(robust_t = robust_t["nak_z"], robust_p = robust_p["nak_z"])
+
+# Does the association differ by sex? (interaction test)
+fit_int <- lm(sbp ~ nak_z * sex + age_z + race + pir_z + bmi_z + alcohol + smoke + sed_z,
+              data = dat)
+anova(fit_main, fit_int)
+```
+
+## 6. Bootstrap: confidence interval for the Na:K coefficient
+
+```{r}
+# Resample people with replacement, refit the main model, save the Na:K beta
+set.seed(714)
+B <- 2000
+boot_beta <- numeric(B)
+for (b in 1:B) {
+  idx <- sample(nrow(dat), replace = TRUE)
+  fit_b <- lm(formula(fit_main), data = dat[idx, ])
+  boot_beta[b] <- coef(fit_b)["nak_z"]
+}
+
+# Bootstrap SE and 95% percentile CI
+sd(boot_beta)
+quantile(boot_beta, c(0.025, 0.975))
+
+# Compare with the model-based and robust results
+rbind(model_based = confint(fit_main)["nak_z", ],
+      robust = coef(fit_main)["nak_z"] + c(-1, 1) * qt(0.975, fit_main$df.residual) * robust_se["nak_z"],
+      bootstrap = quantile(boot_beta, c(0.025, 0.975)))
+```
+
+```{r}
+# Distribution of the bootstrap estimates
+hist(boot_beta, breaks = 40, main = "Bootstrap distribution of the Na:K coefficient",
+     xlab = "Change in SBP (mmHg) per 1 SD of Na:K")
+abline(v = coef(fit_main)["nak_z"], col = "red", lwd = 2)
+abline(v = quantile(boot_beta, c(0.025, 0.975)), col = "blue", lty = 2)
+abline(v = 0, lty = 3)
+```
