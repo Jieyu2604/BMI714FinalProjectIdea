@@ -275,3 +275,56 @@ abline(v = coef(fit_main)["nak_z"], col = "red", lwd = 2)
 abline(v = quantile(boot_beta, c(0.025, 0.975)), col = "blue", lty = 2)
 abline(v = 0, lty = 3)
 ```
+
+## 7. Sensitivity analyses: age curve and log(SBP)
+
+```{r}
+# 7a. Age may not be linear, and age is correlated with Na:K (r = -0.27).
+# Add a squared age term and see if the Na:K estimate changes.
+fit_age2 <- lm(sbp ~ nak_z + age_z + I(age_z^2) + sex + race + pir_z + bmi_z +
+                 alcohol + smoke + sed_z, data = dat)
+summary(fit_age2)$coefficients[c("nak_z", "age_z", "I(age_z^2)"), ]
+
+# Does the squared term improve the fit? (H0: coefficient of age^2 = 0)
+anova(fit_main, fit_age2)
+```
+
+```{r}
+# 7b. SBP is right-skewed (residuals have a long upper tail) -> try log(SBP)
+fit_log <- lm(log(sbp) ~ nak_z + age_z + sex + race + pir_z + bmi_z + alcohol +
+                smoke + sed_z, data = dat)
+summary(fit_log)$coefficients["nak_z", ]
+
+# On the log scale: beta is approximately the % change in SBP per 1 SD of Na:K
+100 * (exp(coef(fit_log)["nak_z"]) - 1)
+100 * (exp(confint(fit_log)["nak_z", ]) - 1)
+
+# Residual Q-Q plots: original vs log scale
+par(mfrow = c(1, 2))
+qqnorm(residuals(fit_main), main = "Q-Q plot: SBP")
+qqline(residuals(fit_main))
+qqnorm(residuals(fit_log), main = "Q-Q plot: log(SBP)")
+qqline(residuals(fit_log))
+par(mfrow = c(1, 1))
+
+# Equal variance on the log scale
+ncvTest(fit_log)
+```
+
+```{r}
+# Summary: is the Na:K result stable?
+sens <- data.frame(
+  model = c("Main", "Age squared added", "log(SBP), % change"),
+  estimate = c(coef(fit_main)["nak_z"],
+               coef(fit_age2)["nak_z"],
+               100 * (exp(coef(fit_log)["nak_z"]) - 1)),
+  lower = c(confint(fit_main)["nak_z", 1],
+            confint(fit_age2)["nak_z", 1],
+            100 * (exp(confint(fit_log)["nak_z", 1]) - 1)),
+  upper = c(confint(fit_main)["nak_z", 2],
+            confint(fit_age2)["nak_z", 2],
+            100 * (exp(confint(fit_log)["nak_z", 2]) - 1)),
+  row.names = NULL)
+sens[, -1] <- round(sens[, -1], 3)
+sens
+```
