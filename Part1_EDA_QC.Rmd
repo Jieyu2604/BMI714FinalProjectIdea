@@ -17,7 +17,7 @@ library(corrplot)  # correlation plot
 library(car)       # vif()
 
 # NHANES 2021-2023 curated data (keep the csv in data/, it is in .gitignore)
-nhanes <- read.csv("data/BMI714_NHANES2023_Data.csv")
+nhanes <- read.csv("../BMI714_NHANES2023_Data.csv")
 dim(nhanes)
 ```
 
@@ -201,6 +201,7 @@ corrplot(cor_mat, method = "number")
 
 ```{r}
 # VIF with all predictors
+# VIF a multicollinearity check. VIF (variance inflation factor) measures how much a predictor's coefficient variance is inflated because it overlaps with the other predictors.
 fit_vif <- lm(sbp ~ nak + age + sex + race + pir + bmi + waist + alcohol + smoke + sed, data = dat)
 vif(fit_vif)
 
