@@ -7,14 +7,16 @@ output: html_document
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
 ```
+Research question: Is dietary sodium-to-potassium ratio associated with systolic blood pressure among US adults?
 
 ```{r}
+# Load packages
 library(dplyr)
 library(ggplot2)
 library(corrplot)
 library(car)
 library(caret)
-nhanes <- read.csv("~/Desktop/714 Project/BMI714_NHANES2023_Data.csv")
+nhanes <- read.csv("BMI714_NHANES2023_Data.csv")
 dim(nhanes)
 ```
 
@@ -35,58 +37,96 @@ df <- nhanes %>%
          na1 = DR1TOT_L_DR1TSODI, k1 = DR1TOT_L_DR1TPOTA, alc1 = DR1TOT_L_DR1TALCO,
          na2 = DR2TOT_L_DR2TSODI, k2 = DR2TOT_L_DR2TPOTA, alc2 = DR2TOT_L_DR2TALCO,
          sed_min = PAQ_L_PAD680, smq020 = SMQ_L_SMQ020, smq040 = SMQ_L_SMQ040)
+
 ```
 
 # 2. Inclusion / exclusion
 
 ```{r}
-nrow(df)
+# See the sample size
+nrow(df)# 11933
+
+# Include adults above 20 yo
 df <- df %>% filter(age >= 20)
-nrow(df)
-df <- df %>% filter(exam == 2)                   # examined
-nrow(df)
-df <- df %>% filter(is.na(preg) | preg != 1)     # not pregnant
-nrow(df)
-df <- df %>% filter(is.na(bpmed) | bpmed != 1)   # not on BP medication
-nrow(df)
-df <- df %>% filter(d1stat == 1)                 # reliable day 1 recall
-nrow(df)
+nrow(df) # 7809
+
+# keep participants who completed the physical exam
+df <- df %>% filter(exam == 2)
+nrow(df) # 6064
+
+# Exclude pregnant participants. 1= pregnant
+df <- df %>% filter(is.na(preg) | preg != 1)
+nrow(df) # 6023
+
+# Exclude BP medication users
+df <- df %>% filter(is.na(bpmed) | bpmed != 1)
+nrow(df) # 4102
+
+# keep the ones with reliable Day 1 dietary recall
+df <- df %>% filter(d1stat == 1)
+nrow(df) # 3173
+
 ```
 
 # 3. Recode variables
 
 ```{r}
+# participants with a reliable Day 2 dietary recall
 two_days <- !is.na(df$d2stat) & df$d2stat == 1
-mean(two_days)   # share with a usable day 2 recall
+mean(two_days)   # Proportion with two reliable recalls
 
 df <- df %>%
   mutate(
+    # Average systolic BP readings
     sbp = rowMeans(cbind(sbp1, sbp2, sbp3), na.rm = TRUE),
-    na_mg = ifelse(two_days, (na1 + na2) / 2, na1),
-    k_mg = ifelse(two_days, (k1 + k2) / 2, k1),
-    nak = na_mg / k_mg,
-    alc_g = ifelse(two_days, (alc1 + alc2) / 2, alc1),
+
+    # Average dietary intake across two days
+    na_mg = ifelse(two_days, (na1+na2)/2, na1),
+    k_mg = ifelse(two_days, (k1+k2)/2, k1),
+
+    # Calculate the sodium-to-potassium ratio
+    nak = na_mg/k_mg,
+
+    # Calculate average daily alcohol intake (g/day)
+    alc_g = ifelse(two_days, (alc1+alc2)/2, alc1),
+
+    # Categorize alcohol consumption
+    # Categorize alcohol intake using a cutoff of 2 US standard drinks/day
+    # One US standard drink contains 14 g of pure alcohol
+    # Source
+    # What is a standard drink? | National Institute on Alcohol Abuse and Alcoholism (NIAAA). (2026). https://www.niaaa.nih.gov/alcohols-effects-health/what-standard-drink
+
     alcohol = case_when(alc_g == 0 ~ "None",
-                        alc_g <= 28 ~ "Moderate",   # <= 2 drinks/day
+                        alc_g <= 28~"Moderate",
                         alc_g > 28 ~ "Heavy"),
-    sed = ifelse(sed_min %in% c(7777, 9999), NA, sed_min / 60),   # hours/day
+
+    # Recode the missing values and convert minutes to hours/day
+    sed = ifelse(sed_min %in% c(7777, 9999), NA, sed_min/60),
+
+    # Classify smoking status
     smoke = case_when(smq020 == 2 ~ "Never",
                       smq020 == 1 & smq040 %in% c(1, 2) ~ "Current",
                       smq020 == 1 & smq040 == 3 ~ "Former"),
+
+    # Recode race/ethnicity into five groups
     race = case_when(race %in% c(1, 2) ~ "Hispanic",
                      race == 3 ~ "NH White",
                      race == 4 ~ "NH Black",
                      race == 6 ~ "NH Asian",
                      race == 7 ~ "Other")
   )
-df$sbp[is.nan(df$sbp)] <- NA   # no BP readings at all
 
-# categorical variables as factors; first level = reference
-df$sex <- factor(df$sex, levels = c(1, 2), labels = c("Male", "Female"))
-df$race <- factor(df$race, levels = c("NH White", "Hispanic", "NH Black", "NH Asian", "Other"))
-df$alcohol <- factor(df$alcohol, levels = c("None", "Moderate", "Heavy"))
-df$smoke <- factor(df$smoke, levels = c("Never", "Former", "Current"))
+# Set SBP to NA if all three readings are missing
+df$sbp[is.nan(df$sbp)] <- NA
 
+# Convert categorical variables to factors
+# Set the first level as the reference group for regression
+df$sex <- factor(df$sex, levels = c(1, 2), labels = c("Male", "Female")) # Ref: Male
+df$race <- factor(df$race, levels = c("NH White", "Hispanic", "NH Black", "NH Asian", "Other")) # Ref: NH White
+df$alcohol <- factor(df$alcohol, levels = c("None", "Moderate", "Heavy")) # Ref: None
+df$smoke <- factor(df$smoke, levels = c("Never", "Former", "Current")) # Ref: Never
+
+# Check frequency distributions of categorical variables
 table(df$sex)
 table(df$race)
 table(df$alcohol)
@@ -96,9 +136,13 @@ table(df$smoke)
 # 4. Missing data
 
 ```{r}
+# variables we want to include in the regression model
 vars <- c("sbp", "nak", "age", "sex", "race", "pir", "bmi", "alcohol", "smoke", "sed")
+
+# Count missing values for each variable
 colSums(is.na(df[, vars]))
 
+# Only keep those with complete data for all model variables
 dat <- df[complete.cases(df[, vars]), vars]
 nrow(dat)
 
@@ -305,8 +349,8 @@ for (i in 1:B) {
   boot_beta[i] <- coef(fit_b)["nak_z"]
 }
 
-sd(boot_beta)                       # bootstrap SE
-se                                  # SE from summary()
+sd(boot_beta) # bootstrap SE
+se # SE from summary()
 quantile(boot_beta, c(0.025, 0.975))
 ci_t
 mean(boot_beta <= 0)
