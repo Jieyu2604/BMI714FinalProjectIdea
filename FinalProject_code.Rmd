@@ -1,0 +1,321 @@
+---
+title: "BMI 714 Final Project: Dietary Na:K ratio and systolic blood pressure (NHANES 2021-2023)"
+author: "Monica Qu & Jieyu Zhu"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(corrplot)
+library(car)
+library(caret)
+nhanes <- read.csv("~/Desktop/714 Project/BMI714_NHANES2023_Data.csv")
+dim(nhanes)
+```
+
+# 1. Variables
+
+Outcome: systolic BP. Exposure: dietary Na:K ratio. Covariates: age, sex, race/ethnicity,
+income-to-poverty ratio, BMI, alcohol, smoking, sedentary time.
+
+```{r}
+df <- nhanes %>%
+  select(SEQN,
+         age = DEMO_L_RIDAGEYR, sex = DEMO_L_RIAGENDR, race = DEMO_L_RIDRETH3,
+         exam = DEMO_L_RIDSTATR, preg = DEMO_L_RIDEXPRG, pir = DEMO_L_INDFMPIR,
+         bmi = BMX_L_BMXBMI, waist = BMX_L_BMXWAIST,
+         sbp1 = BPXO_L_BPXOSY1, sbp2 = BPXO_L_BPXOSY2, sbp3 = BPXO_L_BPXOSY3,
+         bpmed = BPQ_L_BPQ150,
+         d1stat = DR1TOT_L_DR1DRSTZ, d2stat = DR2TOT_L_DR2DRSTZ,
+         na1 = DR1TOT_L_DR1TSODI, k1 = DR1TOT_L_DR1TPOTA, alc1 = DR1TOT_L_DR1TALCO,
+         na2 = DR2TOT_L_DR2TSODI, k2 = DR2TOT_L_DR2TPOTA, alc2 = DR2TOT_L_DR2TALCO,
+         sed_min = PAQ_L_PAD680, smq020 = SMQ_L_SMQ020, smq040 = SMQ_L_SMQ040)
+```
+
+# 2. Inclusion / exclusion
+
+```{r}
+nrow(df)
+df <- df %>% filter(age >= 20)
+nrow(df)
+df <- df %>% filter(exam == 2)                   # examined
+nrow(df)
+df <- df %>% filter(is.na(preg) | preg != 1)     # not pregnant
+nrow(df)
+df <- df %>% filter(is.na(bpmed) | bpmed != 1)   # not on BP medication
+nrow(df)
+df <- df %>% filter(d1stat == 1)                 # reliable day 1 recall
+nrow(df)
+```
+
+# 3. Recode variables
+
+```{r}
+two_days <- !is.na(df$d2stat) & df$d2stat == 1
+mean(two_days)   # share with a usable day 2 recall
+
+df <- df %>%
+  mutate(
+    sbp = rowMeans(cbind(sbp1, sbp2, sbp3), na.rm = TRUE),
+    na_mg = ifelse(two_days, (na1 + na2) / 2, na1),
+    k_mg = ifelse(two_days, (k1 + k2) / 2, k1),
+    nak = na_mg / k_mg,
+    alc_g = ifelse(two_days, (alc1 + alc2) / 2, alc1),
+    alcohol = case_when(alc_g == 0 ~ "None",
+                        alc_g <= 28 ~ "Moderate",   # <= 2 drinks/day
+                        alc_g > 28 ~ "Heavy"),
+    sed = ifelse(sed_min %in% c(7777, 9999), NA, sed_min / 60),   # hours/day
+    smoke = case_when(smq020 == 2 ~ "Never",
+                      smq020 == 1 & smq040 %in% c(1, 2) ~ "Current",
+                      smq020 == 1 & smq040 == 3 ~ "Former"),
+    race = case_when(race %in% c(1, 2) ~ "Hispanic",
+                     race == 3 ~ "NH White",
+                     race == 4 ~ "NH Black",
+                     race == 6 ~ "NH Asian",
+                     race == 7 ~ "Other")
+  )
+df$sbp[is.nan(df$sbp)] <- NA   # no BP readings at all
+
+# categorical variables as factors; first level = reference
+df$sex <- factor(df$sex, levels = c(1, 2), labels = c("Male", "Female"))
+df$race <- factor(df$race, levels = c("NH White", "Hispanic", "NH Black", "NH Asian", "Other"))
+df$alcohol <- factor(df$alcohol, levels = c("None", "Moderate", "Heavy"))
+df$smoke <- factor(df$smoke, levels = c("Never", "Former", "Current"))
+
+table(df$sex)
+table(df$race)
+table(df$alcohol)
+table(df$smoke)
+```
+
+# 4. Missing data
+
+```{r}
+vars <- c("sbp", "nak", "age", "sex", "race", "pir", "bmi", "alcohol", "smoke", "sed")
+colSums(is.na(df[, vars]))
+
+dat <- df[complete.cases(df[, vars]), vars]
+nrow(dat)
+
+# compare people kept vs dropped
+df$complete <- complete.cases(df[, vars])
+df %>% group_by(complete) %>%
+  summarise(n = n(),
+            mean_sbp = mean(sbp, na.rm = TRUE),
+            mean_age = mean(age),
+            mean_nak = mean(nak, na.rm = TRUE))
+```
+
+# 5. Exploratory plots
+
+```{r, fig.height=6}
+summary(dat)
+
+par(mfrow = c(2, 3))
+hist(dat$sbp, main = "SBP", xlab = "mmHg")
+hist(dat$nak, main = "Na:K ratio", xlab = "ratio")
+hist(dat$age, main = "Age", xlab = "years")
+hist(dat$bmi, main = "BMI", xlab = "kg/m2")
+hist(dat$pir, main = "Income:poverty ratio", xlab = "ratio")
+hist(dat$sed, main = "Sedentary time", xlab = "hours/day")
+par(mfrow = c(1, 1))
+```
+
+```{r}
+ggplot(dat, aes(x = nak, y = sbp)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "lm") +
+  labs(x = "Na:K ratio", y = "Systolic BP (mmHg)", title = "SBP vs Na:K ratio")
+
+ggplot(dat, aes(x = age, y = sbp, color = sex)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "lm") +
+  labs(x = "Age (years)", y = "Systolic BP (mmHg)", title = "SBP vs age by sex")
+
+ggplot(dat, aes(x = age, y = nak)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "lm") +
+  labs(x = "Age (years)", y = "Na:K ratio", title = "Na:K ratio vs age")
+
+boxplot(sbp ~ alcohol, data = dat, main = "SBP by alcohol", ylab = "SBP (mmHg)")
+boxplot(sbp ~ smoke, data = dat, main = "SBP by smoking", ylab = "SBP (mmHg)")
+```
+
+# 6. Correlation and collinearity
+
+```{r}
+# include waist here to check it against BMI
+dat_w <- df[complete.cases(df[, c(vars, "waist")]), c(vars, "waist")]
+nrow(dat_w)
+
+cor_mat <- cor(dat_w[, c("nak", "age", "pir", "bmi", "waist", "sed")])
+round(cor_mat, 2)
+corrplot(cor_mat, method = "number")
+```
+
+```{r}
+fit_vif <- lm(sbp ~ nak + age + sex + race + pir + bmi + waist + alcohol + smoke + sed, data = dat_w)
+vif(fit_vif)
+
+# waist and BMI overlap -> drop waist
+fit_vif2 <- lm(sbp ~ nak + age + sex + race + pir + bmi + alcohol + smoke + sed, data = dat)
+vif(fit_vif2)
+```
+
+# 7. Scaling
+
+```{r}
+dat <- dat %>%
+  mutate(nak_z = scale(nak)[, 1],
+         age_z = scale(age)[, 1],
+         pir_z = scale(pir)[, 1],
+         bmi_z = scale(bmi)[, 1],
+         sed_z = scale(sed)[, 1])
+
+# SDs needed to put betas back into original units
+sd(dat$nak)
+sd(dat$age)
+mean(dat$age)
+
+head(model.matrix(~ sex + race + alcohol + smoke, data = dat))
+```
+
+# 8. Main model
+
+Covariates were chosen from the literature, so all of them stay in the model (no stepwise).
+
+```{r}
+fit_full <- lm(sbp ~ nak_z + age_z + sex + race + pir_z + bmi_z + alcohol + smoke + sed_z,
+               data = dat)
+summary(fit_full)
+```
+
+```{r}
+# 95% CI for the Na:K coefficient: estimate +/- t * SE
+est <- coef(summary(fit_full))["nak_z", "Estimate"]
+se <- coef(summary(fit_full))["nak_z", "Std. Error"]
+df_resid <- fit_full$df.residual
+ci_t <- est + c(-1, 1) * qt(0.975, df_resid) * se
+ci_t
+
+# per 1 unit of Na:K instead of per SD
+est / sd(dat$nak)
+ci_t / sd(dat$nak)
+```
+
+## Assumptions
+
+```{r, fig.height=6}
+par(mfrow = c(2, 2))
+plot(fit_full)
+par(mfrow = c(1, 1))
+```
+
+```{r}
+par(mfrow = c(1, 2))
+plot(dat$age, resid(fit_full), xlab = "Age", ylab = "Residual")
+abline(h = 0, col = "red")
+plot(dat$nak, resid(fit_full), xlab = "Na:K ratio", ylab = "Residual")
+abline(h = 0, col = "red")
+par(mfrow = c(1, 1))
+```
+
+# 9. Model fit
+
+```{r}
+summary(fit_full)$r.squared
+summary(fit_full)$adj.r.squared
+RMSE(fitted(fit_full), dat$sbp)
+sd(dat$sbp)   # compare with RMSE
+
+plot(fitted(fit_full), dat$sbp, xlab = "Fitted SBP", ylab = "Observed SBP")
+abline(0, 1, col = "red")
+```
+
+# 10. Model comparison
+
+```{r}
+fit_crude <- lm(sbp ~ nak_z, data = dat)
+fit_demo <- lm(sbp ~ nak_z + age_z + sex + race + pir_z, data = dat)
+
+summary(fit_crude)$coefficients
+summary(fit_demo)$coefficients["nak_z", ]
+summary(fit_full)$coefficients["nak_z", ]
+
+data.frame(model = c("Crude", "Demographic", "Full"),
+           adj_r2 = c(summary(fit_crude)$adj.r.squared,
+                      summary(fit_demo)$adj.r.squared,
+                      summary(fit_full)$adj.r.squared),
+           AIC = c(AIC(fit_crude), AIC(fit_demo), AIC(fit_full)),
+           BIC = c(BIC(fit_crude), BIC(fit_demo), BIC(fit_full)),
+           RMSE = c(RMSE(fitted(fit_crude), dat$sbp),
+                    RMSE(fitted(fit_demo), dat$sbp),
+                    RMSE(fitted(fit_full), dat$sbp)))
+
+anova(fit_crude, fit_demo)
+anova(fit_demo, fit_full)
+```
+
+# 11. Follow-up: Na:K x age interaction
+
+H0: the Na:K-SBP slope does not change with age (interaction coefficient = 0).
+
+```{r}
+fit_int <- lm(sbp ~ nak_z * age_z + sex + race + pir_z + bmi_z + alcohol + smoke + sed_z,
+              data = dat)
+summary(fit_int)$coefficients[c("nak_z", "age_z", "nak_z:age_z"), ]
+anova(fit_full, fit_int)
+AIC(fit_full)
+AIC(fit_int)
+```
+
+```{r}
+# Na:K slope (mmHg per SD of Na:K) at ages 30, 50, 70
+b <- coef(fit_int)
+age_z_values <- (c(30, 50, 70) - mean(dat$age)) / sd(dat$age)
+data.frame(age = c(30, 50, 70),
+           nak_slope = b["nak_z"] + b["nak_z:age_z"] * age_z_values)
+```
+
+```{r}
+dat$age_group <- cut(dat$age, breaks = c(19, 39, 59, 80), labels = c("20-39", "40-59", "60-80"))
+ggplot(dat, aes(x = nak, y = sbp, color = age_group)) +
+  geom_point(alpha = 0.2) +
+  geom_smooth(method = "lm") +
+  labs(x = "Na:K ratio", y = "Systolic BP (mmHg)", color = "Age group")
+```
+
+# 12. Bootstrap CI for the Na:K coefficient
+
+The residual plots show unequal spread, so we also get a CI by resampling people.
+
+```{r}
+set.seed(714)
+B <- 2000
+boot_beta <- numeric(B)
+for (i in 1:B) {
+  rows <- sample(1:nrow(dat), nrow(dat), replace = TRUE)
+  fit_b <- lm(sbp ~ nak_z + age_z + sex + race + pir_z + bmi_z + alcohol + smoke + sed_z,
+              data = dat[rows, ])
+  boot_beta[i] <- coef(fit_b)["nak_z"]
+}
+
+sd(boot_beta)                       # bootstrap SE
+se                                  # SE from summary()
+quantile(boot_beta, c(0.025, 0.975))
+ci_t
+mean(boot_beta <= 0)
+```
+
+```{r}
+hist(boot_beta, breaks = 40, main = "Bootstrap estimates of the Na:K coefficient",
+     xlab = "mmHg per 1 SD of Na:K")
+abline(v = est, col = "red", lwd = 2)
+abline(v = quantile(boot_beta, c(0.025, 0.975)), col = "blue", lty = 2)
+abline(v = 0, lty = 3)
+```
