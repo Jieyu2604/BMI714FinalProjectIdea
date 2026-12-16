@@ -332,6 +332,25 @@ abline(h = 0, col = "red")
 # our earlier check of linearity.
 ```
 
+## Stepwise selection (BIC)
+
+```{r}
+# Intercept-only model
+fit_base <- lm(sbp ~ 1, data = final_data)
+
+# Stepwise selection in both directions, using BIC (k = log(n))
+fit_step <- MASS::stepAIC(fit_full, scope = list(lower = fit_base, upper = fit_full),
+                          data = final_data, direction = "both", k = log(nrow(final_data)),
+                          trace = FALSE)
+formula(fit_step)
+summary(fit_step)
+
+# Compare the selected model with the full model
+BIC(fit_step)
+BIC(fit_full)
+anova(fit_step, fit_full)
+```
+
 # 9. Model fit
 
 ```{r}
