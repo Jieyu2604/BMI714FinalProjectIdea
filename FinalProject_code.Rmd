@@ -298,7 +298,7 @@ model_residuals <- residuals(fit_full)
 plot(predicted, model_residuals,
      xlab = "Predicted SBP",
      ylab = "Residuals",
-     main = "Residuals vs. Predicted SBP")
+     main = "Residuals vs. predicted SBP")
 abline(h = 0, col = "red")
 # The residuals are scattered around zero, so linearity assumption is reasonable.
 
@@ -321,47 +321,79 @@ qqline(model_residuals, col = "red")
 
 ```{r}
 # Check linearity for age and Na:K ratio
-plot(final_data$age, model_residuals, main = "Residuals vs. Age")
+plot(final_data$age, model_residuals, main = "Residuals vs. age")
 abline(h = 0, col = "red")
+# Age: The residuals are centered around zero. It's more spread out at older ages.
+# This consistent with the unequal variance we observed earlier.
 
-plot(final_data$nak, model_residuals, main = "Residuals vs. Na:K Ratio")
+plot(final_data$nak, model_residuals, main = "Residuals vs. Na:K ratio")
 abline(h = 0, col = "red")
+# Na:K ratio: There is no curved pattern in this plot, which is consistent with 
+# our earlier check of linearity.
 ```
 
 # 9. Model fit
 
 ```{r}
+# Since our goal was to assess the association between Na:K ratio and SBP, 
+# we use R-squared to see how much variation in SBP was explained by the model.
 summary(fit_full)$r.squared
-summary(fit_full)$adj.r.squared
-RMSE(fitted(fit_full), final_data$sbp)
-sd(final_data$sbp)   # compare with RMSE
 
-plot(fitted(fit_full), final_data$sbp, xlab = "Fitted SBP", ylab = "Observed SBP")
+# We also use adjusted R-squared to account for the number of predictors included
+summary(fit_full)$adj.r.squared
+
+# get RMSE to measure the difference between fitted and observed SBP
+RMSE(fitted(fit_full), final_data$sbp)
+
+# Compare predicted and observed SBP
+plot(fitted(fit_full), final_data$sbp,
+     main = "Observed vs. fitted SBP",
+     xlab = "Fitted SBP",
+     ylab = "Observed SBP")
 abline(0, 1, col = "red")
+
+# Our model explains 19.2% of the variation in SBP (adjusted R^2=0.188).
+
 ```
 
 # 10. Model comparison
 
 ```{r}
-fit_crude <- lm(sbp ~ nak_scaled, data = final_data)
-fit_demo <- lm(sbp ~ nak_scaled + age_scaled + sex + race + pir_scaled, data = final_data)
+# Model 1: Na:K ratio only
+fit1 <- lm(sbp ~ nak_scaled, data = final_data)
 
-summary(fit_crude)$coefficients
-summary(fit_demo)$coefficients["nak_scaled", ]
+# Model 2: Add some demographic variables (age, sex, race and income-to-poverty ratio)
+fit2 <- lm(sbp ~ nak_scaled + age_scaled + sex + race + pir_scaled, data = final_data)
+
+# Model 3: Use the full model from Section 8
+
+# see how the Na:K coefficient changes as we add more variables
+summary(fit1)$coefficients
+summary(fit2)$coefficients["nak_scaled", ]
 summary(fit_full)$coefficients["nak_scaled", ]
+#After adding age, sex, race and income-to-poverty ratio, the Na:K coefficient 
+# changed from -0.626 to 0.590.
+# Adding BMI and lifestyle factors changed it only slightly to 0.568.
 
-data.frame(model = c("Crude", "Demographic", "Full"),
-           adj_r2 = c(summary(fit_crude)$adj.r.squared,
-                      summary(fit_demo)$adj.r.squared,
+# Compare the three models using adjusted R squared, AIC, and BIC
+data.frame(model = c("Na:K Ratio Only", "Demographic", "Full"),
+           adj_r2 = c(summary(fit1)$adj.r.squared,
+                      summary(fit2)$adj.r.squared,
                       summary(fit_full)$adj.r.squared),
-           AIC = c(AIC(fit_crude), AIC(fit_demo), AIC(fit_full)),
-           BIC = c(BIC(fit_crude), BIC(fit_demo), BIC(fit_full)),
-           RMSE = c(RMSE(fitted(fit_crude), final_data$sbp),
-                    RMSE(fitted(fit_demo), final_data$sbp),
+           AIC = c(AIC(fit1), AIC(fit2), AIC(fit_full)),
+           BIC = c(BIC(fit1), BIC(fit2), BIC(fit_full)),
+           RMSE = c(RMSE(fitted(fit1), final_data$sbp),
+                    RMSE(fitted(fit2), final_data$sbp),
                     RMSE(fitted(fit_full), final_data$sbp)))
+# The full model had the highest adjusted R-squared and the lowest AIC, BIC and 
+# RMSE. Most of the improvement came from adding age, sex, race and 
+# income-to-poverty ratio.
 
-anova(fit_crude, fit_demo)
-anova(fit_demo, fit_full)
+# Do anova to test whether adding more covariates improves model fit
+anova(fit1, fit2)
+anova(fit2, fit_full)
+# Both comparisons showed a significant improvement in model fit
+# (F = 83.45 and F = 8.31, both p<0.001).
 ```
 
 # 11. Follow-up: Na:K x age interaction
@@ -369,28 +401,67 @@ anova(fit_demo, fit_full)
 H0: the Na:K-SBP slope does not change with age (interaction coefficient = 0).
 
 ```{r}
-fit_int <- lm(sbp ~ nak_scaled * age_scaled + sex + race + pir_scaled + bmi_scaled + alcohol + smoke + sed_scaled,
-              data = final_data)
+# We want to see whether the relationship between Na:K ratio and SBP differs by age.
+# H0: The association between Na:K ratio and SBP does not vary with age.
+# H1: The association between Na:K ratio and SBP varies with age.
+
+# Add interaction between Na:K ratio and age
+fit_int <- lm(sbp ~ nak_scaled * age_scaled + sex + race + pir_scaled + bmi_scaled + alcohol + smoke + sed_scaled,data = final_data)
+
+# Check the interaction coefficient and its p-value
 summary(fit_int)$coefficients[c("nak_scaled", "age_scaled", "nak_scaled:age_scaled"), ]
+
+# Compare the models with and without the interaction term
 anova(fit_full, fit_int)
 AIC(fit_full)
 AIC(fit_int)
+
+# The interaction term was not statistically significant (beta=-0.074, t=-0.243,
+# p=0.808).
+# Adding the interaction did not improve model fit(F=0.059, p=0.808), and AIC 
+# increased slightly.
+# Therefore, we will still use the full model.
 ```
 
 ```{r}
 # Na:K slope (mmHg per SD of Na:K) at ages 30, 50, 70
-b <- coef(fit_int)
-age_scaled_values <- (c(30, 50, 70) - mean(final_data$age)) / sd(final_data$age)
-data.frame(age = c(30, 50, 70),
-           nak_slope = b["nak_scaled"] + b["nak_scaled:age_scaled"] * age_scaled_values)
+
+# Get the regression coefficients
+coefficients <- coef(fit_int)
+coefficients
+
+# Standardize ages 30, 50 and 70
+ages <- c(30, 50, 70)
+ages_scaled <- (ages - mean(final_data$age)) / sd(final_data$age)
+
+# Calculate the Na:K slope at each age
+nak_slopes <- coefficients["nak_scaled"] +
+              coefficients["nak_scaled:age_scaled"] * ages_scaled
+
+data.frame(age = ages, nak_slope = nak_slopes)
+
+
+# The slope decreased from 0.637 at age 30 to 0.462 at age 70.
+# However, the interaction was not significant (p=0.808)，so we found no evidence 
+# that the association differed by age.
 ```
 
 ```{r}
+# Divide participants into three age groups
 final_data$age_group <- cut(final_data$age, breaks = c(19, 39, 59, 80), labels = c("20-39", "40-59", "60-80"))
+
+# Compare the relationship between Na:K ratio and SBP across age groups
 ggplot(final_data, aes(x = nak, y = sbp, color = age_group)) +
   geom_point(alpha = 0.2) +
   geom_smooth(method = "lm") +
-  labs(x = "Na:K ratio", y = "Systolic BP (mmHg)", color = "Age group")
+  labs(x = "Na:K ratio", y = "Systolic BP (mmHg)", color = "Age group",
+       title = "Relationship between Na:K ratio and SBP across age groups")
+# All three age groups show a slight positive trend.
+# Older participants have higher SBP.
+
+# Unlike the overall negative trend in the unadjusted model, all three age 
+# groups show a positive trend. So, age could partly explain the change in 
+# direction after adjustment.
 ```
 
 # 12. Bootstrap CI for the Na:K coefficient
