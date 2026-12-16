@@ -520,9 +520,9 @@ ci_t
 ```
 
 ```{r}
-hist(boot_beta, breaks = 40, main = "Bootstrap estimates of the Na:K coefficient",
+hist(bootstrap_coefficients, breaks = 40, main = "Bootstrap estimates of the Na:K coefficient",
      xlab = "mmHg per 1 SD of Na:K")
 abline(v = est, col = "red", lwd = 2)
-abline(v = quantile(boot_beta, c(0.025, 0.975)), col = "blue", lty = 2)
+abline(v = quantile(bootstrap_coefficients, c(0.025, 0.975)), col = "blue", lty = 2)
 abline(v = 0, lty = 3)
 ```
