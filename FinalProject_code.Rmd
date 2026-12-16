@@ -148,6 +148,10 @@ nrow(dat)
 
 # compare people kept vs dropped
 df$complete <- complete.cases(df[, vars])
+
+# Excluding participants with incomplete data could introduce selection bias.
+# To assess this, we compare mean SBP, age, and Na:K ratio between
+# participants with complete and incomplete data.
 df %>% group_by(complete) %>%
   summarise(n = n(),
             mean_sbp = mean(sbp, na.rm = TRUE),
@@ -160,6 +164,8 @@ df %>% group_by(complete) %>%
 ```{r, fig.height=6}
 summary(dat)
 
+# We examine the distributions of continuous variables to identify skewness, 
+# potential outliers, and unusual values
 par(mfrow = c(2, 3))
 hist(dat$sbp, main = "SBP", xlab = "mmHg")
 hist(dat$nak, main = "Na:K ratio", xlab = "ratio")
@@ -171,23 +177,35 @@ par(mfrow = c(1, 1))
 ```
 
 ```{r}
+# Look at the relationship between Na:K ratio and SBP 
 ggplot(dat, aes(x = nak, y = sbp)) +
   geom_point(alpha = 0.3) +
   geom_smooth(method = "lm") +
   labs(x = "Na:K ratio", y = "Systolic BP (mmHg)", title = "SBP vs Na:K ratio")
+# SBP shows a slight negative trend with Na:K ratio before adjustment.
 
+# Check how SBP changes with age in males and females
 ggplot(dat, aes(x = age, y = sbp, color = sex)) +
   geom_point(alpha = 0.3) +
   geom_smooth(method = "lm") +
   labs(x = "Age (years)", y = "Systolic BP (mmHg)", title = "SBP vs age by sex")
+# SBP increases with age in both sexes. Females have a steeper trend.
 
+# Age may be a confounder if it is related to both SBP and Na:K ratio
 ggplot(dat, aes(x = age, y = nak)) +
   geom_point(alpha = 0.3) +
   geom_smooth(method = "lm") +
   labs(x = "Age (years)", y = "Na:K ratio", title = "Na:K ratio vs age")
+# Older participants tend to have lower Na:K ratios.
+# Since age is associated with both Na:K ratio and SBP, it could confound the 
+# association between Na:K ratio and SBP.
 
+# Compare SBP across drinking and smoking groups
 boxplot(sbp ~ alcohol, data = dat, main = "SBP by alcohol", ylab = "SBP (mmHg)")
+# When alcohol consumption increases, SBP slightly increases.
+
 boxplot(sbp ~ smoke, data = dat, main = "SBP by smoking", ylab = "SBP (mmHg)")
+# The differences between different smoking groups are relatively small.
 ```
 
 # 6. Correlation and collinearity
@@ -197,23 +215,35 @@ boxplot(sbp ~ smoke, data = dat, main = "SBP by smoking", ylab = "SBP (mmHg)")
 dat_w <- df[complete.cases(df[, c(vars, "waist")]), c(vars, "waist")]
 nrow(dat_w)
 
+# Check pairwise correlations in the predictors
 cor_mat <- cor(dat_w[, c("nak", "age", "pir", "bmi", "waist", "sed")])
 round(cor_mat, 2)
 corrplot(cor_mat, method = "number")
+# We found BMI and waist are highly correlated (0.9). Other pairs have weak
+# correlations. 
+
+# Therefore, we need to check Variance Inflation Factor to see if include both
+# BMI and waist will cause multicollinearity.
 ```
 
 ```{r}
+# Check vif
 fit_vif <- lm(sbp ~ nak + age + sex + race + pir + bmi + waist + alcohol + smoke + sed, data = dat_w)
 vif(fit_vif)
+# Here, BMI and waist had high VIFs (7.72 and 7.97), which means they have high
+# multicollinearity.
 
 # waist and BMI overlap -> drop waist
 fit_vif2 <- lm(sbp ~ nak + age + sex + race + pir + bmi + alcohol + smoke + sed, data = dat)
 vif(fit_vif2)
+# After remove waist, the VIF for BMI dropped to 1.06.
 ```
 
 # 7. Scaling
 
 ```{r}
+# Our continuous predictors have different units and ranges.We standardize them 
+# so their regression coefficients can be compared in a easier way.
 dat <- dat %>%
   mutate(nak_z = scale(nak)[, 1],
          age_z = scale(age)[, 1],
@@ -221,7 +251,6 @@ dat <- dat %>%
          bmi_z = scale(bmi)[, 1],
          sed_z = scale(sed)[, 1])
 
-# SDs needed to put betas back into original units
 sd(dat$nak)
 sd(dat$age)
 mean(dat$age)
@@ -231,12 +260,14 @@ head(model.matrix(~ sex + race + alcohol + smoke, data = dat))
 
 # 8. Main model
 
-Covariates were chosen from the literature, so all of them stay in the model (no stepwise).
+We selected covariates based on previous studies and included them all in the model
 
 ```{r}
 fit_full <- lm(sbp ~ nak_z + age_z + sex + race + pir_z + bmi_z + alcohol + smoke + sed_z,
                data = dat)
 summary(fit_full)
+# After adjusting for all covariates, a one-standard-deviation increase in Na:K 
+# ratio is associated with 0.57 mmHg higher SBP (p=0.051).
 ```
 
 ```{r}
@@ -244,6 +275,7 @@ summary(fit_full)
 est <- coef(summary(fit_full))["nak_z", "Estimate"]
 se <- coef(summary(fit_full))["nak_z", "Std. Error"]
 df_resid <- fit_full$df.residual
+# calculate the 95% CI
 ci_t <- est + c(-1, 1) * qt(0.975, df_resid) * se
 ci_t
 
