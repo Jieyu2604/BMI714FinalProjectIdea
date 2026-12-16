@@ -16,7 +16,7 @@ library(ggplot2)
 library(corrplot)
 library(car)
 library(caret)
-raw_data <- read.csv("~/Desktop/714 Project/BMI714_NHANES2023_Data.csv")
+raw_data <- read.csv("BMI714_NHANES2023_Data.csv")
 dim(raw_data)
 ```
 
