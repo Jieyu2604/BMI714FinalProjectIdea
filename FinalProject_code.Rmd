@@ -16,7 +16,7 @@ library(ggplot2)
 library(corrplot)
 library(car)
 library(caret)
-raw_data <- read.csv("BMI714_NHANES2023_Data.csv")
+raw_data <- read.csv("~/Desktop/714 Project/BMI714_NHANES2023_Data.csv")
 dim(raw_data)
 ```
 
@@ -27,7 +27,7 @@ income-to-poverty ratio, BMI, alcohol, smoking, sedentary time.
 
 ```{r}
 filtered_data <- raw_data %>%
-  select(SEQN,
+  dplyr::select(SEQN,
          age = DEMO_L_RIDAGEYR, sex = DEMO_L_RIAGENDR, race = DEMO_L_RIDRETH3,
          exam = DEMO_L_RIDSTATR, preg = DEMO_L_RIDEXPRG, pir = DEMO_L_INDFMPIR,
          bmi = BMX_L_BMXBMI, waist = BMX_L_BMXWAIST,
