@@ -397,14 +397,11 @@ anova(fit2, fit_full)
 ```
 
 # 11. Follow-up: Na:K x age interaction
-
-H0: the Na:K-SBP slope does not change with age (interaction coefficient = 0).
+We want to see whether the relationship between Na:K ratio and SBP differs by age.
+H0: The association between Na:K ratio and SBP does not vary with age.
+H1: The association between Na:K ratio and SBP varies with age.
 
 ```{r}
-# We want to see whether the relationship between Na:K ratio and SBP differs by age.
-# H0: The association between Na:K ratio and SBP does not vary with age.
-# H1: The association between Na:K ratio and SBP varies with age.
-
 # Add interaction between Na:K ratio and age
 fit_int <- lm(sbp ~ nak_scaled * age_scaled + sex + race + pir_scaled + bmi_scaled + alcohol + smoke + sed_scaled,data = final_data)
 
@@ -466,24 +463,41 @@ ggplot(final_data, aes(x = nak, y = sbp, color = age_group)) +
 
 # 12. Bootstrap CI for the Na:K coefficient
 
-The residual plots show unequal spread, so we also get a CI by resampling people.
+Since the equal variance assumption may not be met, we use bootstrap to check whether we get a similar 95% CI for the Na:K coefficient.
 
 ```{r}
 set.seed(714)
-B <- 2000
-boot_beta <- numeric(B)
-for (i in 1:B) {
-  rows <- sample(1:nrow(final_data), nrow(final_data), replace = TRUE)
-  fit_b <- lm(sbp ~ nak_scaled + age_scaled + sex + race + pir_scaled + bmi_scaled + alcohol + smoke + sed_scaled,
-              data = final_data[rows, ])
-  boot_beta[i] <- coef(fit_b)["nak_scaled"]
+
+n_bootstrap <- 2000
+bootstrap_coefficients <- numeric(n_bootstrap)
+
+for (i in 1:n_bootstrap) {
+
+  # Randomly sample participants with replacement
+  sample_rows <- sample(1:nrow(final_data), nrow(final_data), replace = TRUE)
+
+  # Fit the same regression model using the new sample
+  bootstrap_model <- lm(sbp ~ nak_scaled + age_scaled + sex + race +
+                        pir_scaled + bmi_scaled + alcohol + smoke + sed_scaled,
+                        data = final_data[sample_rows, ])
+
+  # Save Na:K coefficient
+  bootstrap_coefficients[i] <- coef(bootstrap_model)["nak_scaled"]
 }
 
-sd(boot_beta) # bootstrap SE
-se # SE from summary()
-quantile(boot_beta, c(0.025, 0.975))
+# Compare the bootstrap SE with the original SE
+sd(bootstrap_coefficients) # 0.2634302
+se # 0.2910275
+
+# Compare the bootstrap 95% CI with the original 95% CI
+quantile(bootstrap_coefficients, c(0.025, 0.975))
 ci_t
-mean(boot_beta <= 0)
+
+# The bootstrap SE (0.263) was slightly smaller than the original SE (0.291).
+# The bootstrap 95% CI (0.010, 1.065) excluded zero, while the original 95% CI (
+# -0.002, 1.139) included zero.
+
+# Both lower bounds were very close to zero, so the evidence for a positive association between Na:K ratio and SBP is weak.
 ```
 
 ```{r}
